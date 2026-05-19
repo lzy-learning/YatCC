@@ -53,4 +53,5 @@ cmake llvm -B build -G Ninja \
   -DLLVM_INCLUDE_BENCHMARKS=OFF \
   -DLLVM_INCLUDE_EXAMPLES=OFF \
   -DLLVM_INCLUDE_TESTS=OFF
-cmake --build build --target install
+# cmake --build build --target install
+cmake --build build --target install -j1

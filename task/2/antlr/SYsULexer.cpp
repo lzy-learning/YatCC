@@ -26,7 +26,28 @@ static const std::unordered_map<std::string, size_t> kClangTokens{
   { "minus", kMinus },
   { "comma", kComma },
   { "l_square", kLeftBracket },
-  { "r_square", kRightBracket }
+  { "r_square", kRightBracket },
+
+  { "star", kStar },
+  { "slash", kSlash },
+  { "percent", kPercent },
+  { "if", kIf },
+  { "else", kElse },
+  { "break", kBreak },
+  { "continue", kContinue },
+  { "while", kWhile },
+  { "for", kFor },
+  { "void", kVoid },
+  { "const", kConst },
+  { "greater", kGreater },
+  { "equalequal", kEqualEqual },
+  { "less", kLess },
+  { "pipepipe", kPipePipe },
+  { "ampamp", kAmpAmp },
+  { "lessequal", kLessEqual },
+  { "greaterequal", kGreaterEqual },
+  { "exclaim", kExclaim },
+  { "exclaimequal", kExclaimEqual }
 };
 
 } // namespace

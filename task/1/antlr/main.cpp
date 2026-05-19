@@ -1,4 +1,5 @@
 #include "SYsULexer.h" // 确保这里的头文件名与您生成的词法分析器匹配
+// #include "SYsUToken.h"
 #include <fstream>
 #include <iostream>
 #include <unordered_map>
@@ -22,7 +23,32 @@ std::unordered_map<std::string, std::string> tokenTypeMapping = {
   { "Comma", "comma" },
 
   // 在这里继续添加其他映射
+  { "Minus", "minus" },
+  { "Star", "star" },
+  { "Slash", "slash" },
+  { "Percent", "percent" },
+  { "If", "if" },
+  { "Else", "else" },
+  { "Break", "break" },
+  { "Continue", "continue" },
+  { "While", "while" },
+  { "For", "for" },
+  { "Void", "void" },
+  { "Const", "const" },
+  { "Greater", "greater"},
+  { "EqualEqual", "equalequal"},
+  { "Less", "less"},
+  { "PipePipe", "pipepipe"},
+  { "AmpAmp", "ampamp"},
+  { "LessEqual", "lessequal"},
+  { "GreaterEqual", "greaterequal"},
+  { "Exclaim", "exclaim"},
+  { "ExclaimEqual", "exclaimequal"}
 };
+
+int previousLastCharIdx = 0;
+int previousLine = -1;
+int idx = 0;
 
 void
 print_token(const antlr4::Token* token,
@@ -41,16 +67,40 @@ print_token(const antlr4::Token* token,
   if (tokenTypeMapping.find(tokenTypeName) != tokenTypeMapping.end()) {
     tokenTypeName = tokenTypeMapping[tokenTypeName];
   }
-  std::string locInfo = " Loc=<0:0>";
 
+  const SYsULexer& sysuLexer = dynamic_cast<const SYsULexer&>(lexer);
+  // 更新当前所处文件
+  int fileLine = token->getLine();
+  if(idx < sysuLexer.preprocessingLines.size() - 1 && fileLine > sysuLexer.preprocessingLines[idx+1]){
+    idx++;
+  }
+  // 根据源码开始行和预处理行数，推断当前源码行
+  int line = fileLine - sysuLexer.preprocessingLines[idx] + sysuLexer.startLines[idx] - 1;
+  int col = token->getCharPositionInLine() + 1;
+  std::string filename = sysuLexer.filenames[idx];
   bool startOfLine = false;
   bool leadingSpace = false;
+  // LeadingSpace和StartOfLine都通过简单的自动机判断
+  if(line != previousLine){
+    startOfLine = true;
+    previousLastCharIdx = 0;
+  }
+  if(col != previousLastCharIdx + 1)
+    leadingSpace = true;
+  previousLine = line;
+  previousLastCharIdx = token->getText().size() + col - 1;
+
+  std::string locInfo = " Loc=<" + filename + ":" 
+                  + std::to_string(line) + ":" + 
+                  std::to_string(col) + ">";
 
   if (token->getText() != "<EOF>")
     outFile << tokenTypeName << " '" << token->getText() << "'";
   else
     outFile << tokenTypeName << " '"
             << "'";
+  if(tokenTypeName == "eof")startOfLine = false;
+
   if (startOfLine)
     outFile << "\t [StartOfLine]";
   if (leadingSpace)

@@ -79,6 +79,9 @@ Ast2Asg::operator()(ast::DeclarationSpecifiersContext* ctx)
       if (ret.first == Type::Spec::kINVALID) {
         if (p->Int())
           ret.first = Type::Spec::kInt;
+        // 处理void
+        else if(p->Void())
+          ret.first = Type::Spec::kVoid;
         else
           ABORT(); // 未知的类型说明符
       }
@@ -86,7 +89,13 @@ Ast2Asg::operator()(ast::DeclarationSpecifiersContext* ctx)
       else
         ABORT(); // 未知的类型说明符
     }
-
+    // typeQualifier处理，比如const
+    else if(auto p = i->typeQualifier()){
+      if (p->Const())
+        ret.second.const_ = true;
+      else
+        ABORT();    // 目前仅支持const
+    }
     else
       ABORT();
   }
@@ -169,9 +178,11 @@ eval_arrlen(Expr* expr)
 std::pair<TypeExpr*, std::string>
 Ast2Asg::operator()(ast::DirectDeclaratorContext* ctx, TypeExpr* sub)
 {
+  // 变量声明处理
   if (auto p = ctx->Identifier())
     return { sub, p->getText() };
 
+  // 数组声明处理
   if (ctx->LeftBracket()) {
     auto arrayType = make<ArrayType>();
     arrayType->sub = sub;
@@ -184,7 +195,38 @@ Ast2Asg::operator()(ast::DirectDeclaratorContext* ctx, TypeExpr* sub)
     return self(ctx->directDeclarator(), arrayType);
   }
 
+  // 函数声明处理
+  if (ctx->LeftParen()){
+    auto funcType = make<FunctionType>();
+    funcType->sub = sub;
+
+    if(auto p = ctx->parameterList()){
+      self(ctx->parameterList());
+      // 添加函数参数类型数组
+      for(Decl* decl : this->parsedParams){
+        funcType->params.push_back(decl->type);
+      }
+    }
+
+    return self(ctx->directDeclarator(), funcType);
+  }
   ABORT();
+}
+
+void
+Ast2Asg::operator()(ast::ParameterListContext* ctx){
+  for(auto&& p : ctx->parameterDeclaration()){
+    this->parsedParams.push_back(self(p));
+  }
+}
+
+// 处理函数参数定义
+Decl* 
+Ast2Asg::operator()(ast::ParameterDeclarationContext* ctx){
+  auto specs = self(ctx->declarationSpecifiers());
+  Decl* decl = self(ctx->initDeclarator(), specs);
+  // 函数声明时可以不指定参数名称，定义时才必须指定
+  return decl;
 }
 
 //==============================================================================
@@ -208,48 +250,212 @@ Ast2Asg::operator()(ast::ExpressionContext* ctx)
   return ret;
 }
 
-Expr*
-Ast2Asg::operator()(ast::AssignmentExpressionContext* ctx)
-{
-  if (auto p = ctx->additiveExpression())
-    return self(p);
 
-  auto ret = make<BinaryExpr>();
-  ret->op = ret->kAssign;
-  ret->lft = self(ctx->unaryExpression());
-  ret->rht = self(ctx->assignmentExpression());
+Expr* Ast2Asg::operator()(ast::MultiplicativeExpressionContext* ctx){
+  // auto children = ctx->children;
+  
+  // Expr* ret = self(dynamic_cast<ast::UnaryExpressionContext*>(children[0]));
+  // for(size_t i = 1;i<children.size();i++){
+  //   auto node = make<BinaryExpr>();
+
+  //   auto token = dynamic_cast<antlr4::tree::TerminalNode*>(children[i])
+  //                  ->getSymbol()
+  //                  ->getType();
+  //   // 判断运算类型
+  //   switch (token)
+  //   {
+  //   case ast::Star:
+  //     node->op = node->kMul;
+  //     break;
+    
+  //   case ast::Slash:
+  //     node->op = node->kDiv;
+  //     break;
+    
+  //   case ast::Percent:
+  //     node->op = node->kMod;
+  //     break;
+
+  //   default:
+  //     ABORT();
+  //   }
+
+  //   // 处理两个operand
+  //   node->lft = ret;
+  //   node->rht = self(dynamic_cast<ast::UnaryExpressionContext*>(children[++i]));
+  //   ret = node;
+  // }
+
+  Expr* ret;
+  if(ctx->children.size() == 1)
+    ret = self(ctx->unaryExpression());
+  else if(ctx->children.size() == 3){
+    auto binaryExpr = make<BinaryExpr>();
+    if(ctx->Star())
+      binaryExpr->op = binaryExpr->kMul;
+    else if(ctx->Slash())
+      binaryExpr->op = binaryExpr->kDiv;
+    else if(ctx->Percent())
+      binaryExpr->op = binaryExpr->kMod;
+    else ABORT();
+    binaryExpr->lft = self(ctx->multiplicativeExpression());
+    binaryExpr->rht = self(ctx->unaryExpression());
+    ret = binaryExpr;
+  }
+  else ABORT();
   return ret;
 }
+
 Expr*
 Ast2Asg::operator()(ast::AdditiveExpressionContext* ctx)
 {
-  auto children = ctx->children;
-  Expr* ret = self(dynamic_cast<ast::UnaryExpressionContext*>(children[0]));
+  // auto children = ctx->children;
+  // Expr* ret = self(dynamic_cast<ast::UnaryExpressionContext*>(children[0]));
+  // 乘法处理，利用文法嵌套处理乘除法和加减法的优先级
+  // Expr* ret = self(dynamic_cast<ast::MultiplicativeExpressionContext*>(children[0]));
 
-  for (unsigned i = 1; i < children.size(); ++i) {
-    auto node = make<BinaryExpr>();
+  // for (unsigned i = 1; i < children.size(); ++i) {
+  //   auto node = make<BinaryExpr>();
 
-    auto token = dynamic_cast<antlr4::tree::TerminalNode*>(children[i])
-                   ->getSymbol()
-                   ->getType();
-    switch (token) {
-      case ast::Plus:
-        node->op = node->kAdd;
-        break;
+  //   auto token = dynamic_cast<antlr4::tree::TerminalNode*>(children[i])
+  //                  ->getSymbol()
+  //                  ->getType();
+  //   switch (token) {
+  //     case ast::Plus:
+  //       node->op = node->kAdd;
+  //       break;
 
-      case ast::Minus:
-        node->op = node->kSub;
-        break;
+  //     case ast::Minus:
+  //       node->op = node->kSub;
+  //       break;
 
-      default:
-        ABORT();
-    }
+  //     default:
+  //       ABORT();
+  //   }
 
-    node->lft = ret;
-    node->rht = self(dynamic_cast<ast::UnaryExpressionContext*>(children[++i]));
-    ret = node;
+  //   node->lft = ret;
+  //   // node->rht = self(dynamic_cast<ast::UnaryExpressionContext*>(children[++i]));
+  //   node->rht = self(dynamic_cast<ast::MultiplicativeExpressionContext*>(children[++i]));
+  //   ret = node;
+  // }
+
+  Expr* ret;
+  if(ctx->children.size() == 1){
+    ret = self(ctx->multiplicativeExpression());
+  }else if(ctx->children.size() == 3){
+    auto binaryExpr = make<BinaryExpr>();
+    if(ctx->Plus())
+      binaryExpr->op = binaryExpr->kAdd;
+    else if(ctx->Minus())
+      binaryExpr->op = binaryExpr->kSub;
+    else
+      ABORT();
+    
+    binaryExpr->lft = self(ctx->additiveExpression());
+    binaryExpr->rht = self(ctx->multiplicativeExpression());
+    ret = binaryExpr;
+  }else
+    ABORT();
+
+  return ret;
+}
+
+Expr* 
+Ast2Asg::operator()(ast::RelationalExpressionContext* ctx){
+  Expr* ret;
+  if(ctx->children.size() == 1)
+    ret = self(ctx->additiveExpression());
+  else if(ctx->children.size() == 3){
+    auto binaryExpr = make<BinaryExpr>();
+    if(ctx->Less())
+      binaryExpr->op = binaryExpr->kLt;
+    else if(ctx->Greater())
+      binaryExpr->op = binaryExpr->kGt;
+    else if(ctx->LessEqual())
+      binaryExpr->op = binaryExpr->kLe;
+    else if(ctx->GreaterEqual())
+      binaryExpr->op = binaryExpr->kGe;
+    else ABORT();
+    binaryExpr->lft = self(ctx->relationalExpression());
+    binaryExpr->rht = self(ctx->additiveExpression());
+    ret = binaryExpr;
   }
+  else ABORT();
+  return ret;
+}
 
+Expr* 
+Ast2Asg::operator()(ast::EqualityExpressionContext* ctx){
+  Expr* ret;
+  if(ctx->children.size() == 1)
+    ret = self(ctx->relationalExpression());
+  else if(ctx->children.size() == 3){
+    auto binaryExpr = make<BinaryExpr>();
+    if(ctx->EqualEqual())
+      binaryExpr->op = binaryExpr->kEq;
+    else if(ctx->ExclaimEqual())
+      binaryExpr->op = binaryExpr->kNe;
+    else ABORT();
+    binaryExpr->lft = self(ctx->equalityExpression());
+    binaryExpr->rht = self(ctx->relationalExpression());
+    ret = binaryExpr;
+  }
+  else ABORT();
+  return ret;
+}
+
+Expr* 
+Ast2Asg::operator()(ast::LogicalAndExpressionContext* ctx){
+  Expr* ret;
+  if(ctx->children.size() == 1)
+    ret = self(ctx->equalityExpression());
+  else if(ctx->children.size() == 3){
+    auto binaryExpr = make<BinaryExpr>();
+    if(ctx->AmpAmp())
+      binaryExpr->op = binaryExpr->kAnd;
+    else ABORT();
+    binaryExpr->lft = self(ctx->logicalAndExpression());
+    binaryExpr->rht = self(ctx->equalityExpression());
+    ret = binaryExpr;
+  }
+  else ABORT();
+  return ret;
+}
+
+Expr* 
+Ast2Asg::operator()(ast::LogicalOrExpressionContext* ctx){
+  Expr* ret;
+  if(ctx->children.size() == 1)
+    ret = self(ctx->logicalAndExpression());
+  else if(ctx->children.size() == 3){
+    auto binaryExpr = make<BinaryExpr>();
+    if(ctx->PipePipe())
+      binaryExpr->op = binaryExpr->kOr;
+    else ABORT();
+    binaryExpr->lft = self(ctx->logicalOrExpression());
+    binaryExpr->rht = self(ctx->logicalAndExpression());
+    ret = binaryExpr;
+  }
+  else ABORT();
+  return ret;
+}
+
+Expr*
+Ast2Asg::operator()(ast::AssignmentExpressionContext* ctx)
+{
+  Expr* ret;
+  if (auto p = ctx->logicalOrExpression())
+    ret = self(p);
+  
+  else if(ctx->Equal()){
+    auto binaryExpr = make<BinaryExpr>();
+    binaryExpr->op = binaryExpr->kAssign;
+    binaryExpr->lft = self(ctx->unaryExpression());
+    binaryExpr->rht = self(ctx->assignmentExpression());
+    ret = binaryExpr;
+  }
+  else ABORT();
+  
   return ret;
 }
 
@@ -261,21 +467,30 @@ Ast2Asg::operator()(ast::UnaryExpressionContext* ctx)
 
   auto ret = make<UnaryExpr>();
 
-  switch (
-    dynamic_cast<antlr4::tree::TerminalNode*>(ctx->unaryOperator()->children[0])
-      ->getSymbol()
-      ->getType()) {
-    case ast::Plus:
-      ret->op = ret->kPos;
-      break;
+  if(ctx->Plus())
+    ret->op = ret->kPos;
+  else if(ctx->Minus())
+    ret->op = ret->kNeg;
+  else if(ctx->Exclaim())
+    ret->op = ret->kNot;
+  else
+    ABORT();
 
-    case ast::Minus:
-      ret->op = ret->kNeg;
-      break;
+  // switch (
+  //   dynamic_cast<antlr4::tree::TerminalNode*>(ctx->unaryOperator()->children[0])
+  //     ->getSymbol()
+  //     ->getType()) {
+  //   case ast::Plus:
+  //     ret->op = ret->kPos;
+  //     break;
 
-    default:
-      ABORT();
-  }
+  //   case ast::Minus:
+  //     ret->op = ret->kNeg;
+  //     break;
+
+  //   default:
+  //     ABORT();
+  // }
 
   ret->sub = self(ctx->unaryExpression());
 
@@ -286,8 +501,70 @@ Expr*
 Ast2Asg::operator()(ast::PostfixExpressionContext* ctx)
 {
   auto children = ctx->children;
-  auto sub = self(dynamic_cast<ast::PrimaryExpressionContext*>(children[0]));
-  return sub;
+  if(auto p = ctx->primaryExpression()){
+    auto retExpr = self(p);
+    // if(auto declRefExpr = dynamic_cast<DeclRefExpr*>(retExpr)){
+    //   auto implicitCastExpr = make<ImplicitCastExpr>();
+    //   implicitCastExpr->sub = retExpr;
+    //   implicitCastExpr->kind = implicitCastExpr->kLValueToRValue;
+    //   retExpr = implicitCastExpr;
+    // }
+    return retExpr;
+  }
+
+  if(auto p = ctx->postfixExpression()){
+    auto postfixExpr = self(p);
+  
+    // 处理数组取值运算
+    if (ctx->LeftBracket()){
+      asg::BinaryExpr* binaryExpr = make<BinaryExpr>();
+      binaryExpr->lft = postfixExpr;
+
+      ASSERT(ctx->children.size() == 4);
+      // clang -Xclang -ast-dump -fsyntax-only xxx.c
+      // 数组取值需要左值到右值的隐式类型转换
+      auto expr = dynamic_cast<ast::ExpressionContext*>(ctx->children[2]);
+      ASSERT(expr != nullptr);
+      binaryExpr->op = binaryExpr->kIndex;
+      binaryExpr->rht = self(expr);
+      return binaryExpr;
+      // asg::ImplicitCastExpr* impCastExpr = make<ImplicitCastExpr>();
+      // impCastExpr->kind = impCastExpr->kArrayToPointerDecay;
+      // impCastExpr->sub = binaryExpr;
+      // return impCastExpr;
+    }
+
+    // 处理函数调用
+    if (ctx->LeftParen()){
+      auto callExpr = make<CallExpr>();
+      callExpr->head = postfixExpr;
+      
+      // auto declRefExpr = dynamic_cast<DeclRefExpr*>(postfixExpr);
+      // ASSERT(declRefExpr);
+      // auto funcDecl = dynamic_cast<FunctionDecl*>(declRefExpr->decl);
+      // ASSERT(funcDecl);
+      // ASSERT(funcDecl->name == "func");
+      // ASSERT(funcDecl->params.size() == 1);
+
+      // 处理参数调用
+      if(ctx->argumentExpressionList()){
+        callExpr->args = self(ctx->argumentExpressionList());
+      }
+        
+      return callExpr;
+    }
+  }
+  ABORT();
+  return nullptr;
+}
+
+std::vector<Expr*> 
+Ast2Asg::operator()(ast::ArgumentExpressionListContext* ctx){
+  std::vector<Expr*> arguments;
+  for(auto&& p : ctx->assignmentExpression()){
+    arguments.push_back(self(p));
+  }
+  return arguments;
 }
 
 Expr*
@@ -298,6 +575,28 @@ Ast2Asg::operator()(ast::PrimaryExpressionContext* ctx)
     auto name = p->getText();
     auto ret = make<DeclRefExpr>();
     ret->decl = mSymtbl->resolve(name);
+
+    // if(name == "func"){
+    //   auto a = dynamic_cast<FunctionDecl*>(ret);
+    //   auto b = dynamic_cast<const FunctionType*>(a->type);
+    //   int c = b->params.size();
+    // }
+
+    // 判断是函数类型还是变量类型
+    // if(auto funcDecl = dynamic_cast<FunctionDecl*>(ret->decl)){
+    //   auto implicitCastExpr = make<ImplicitCastExpr>();
+    //   implicitCastExpr->sub = ret;
+    //   implicitCastExpr->kind = implicitCastExpr->kFunctionToPointerDecay;
+    //   return implicitCastExpr;
+    // }
+    // else if(auto varDecl = dynamic_cast<VarDecl*>(ret->decl)){
+    //   auto implicitCastExpr = make<ImplicitCastExpr>();
+    //   implicitCastExpr->sub = ret;
+    //   implicitCastExpr->kind = implicitCastExpr->kLValueToRValue;
+    //   return implicitCastExpr;
+    // }else{
+    //   ABORT();
+    // }
     return ret;
   }
 
@@ -320,6 +619,19 @@ Ast2Asg::operator()(ast::PrimaryExpressionContext* ctx)
       ret->val = std::stoll(text.substr(1), nullptr, 8);
 
     return ret;
+  }
+
+  // 处理括号表达式，LeftParen()接口用于判断这个alternative中是否有对应终结符
+  if (ctx->LeftParen()){
+    asg::ParenExpr* parenExpr = make<ParenExpr>();
+    if(ctx->children.size() != 3)ABORT();
+    auto expr = dynamic_cast<ast::ExpressionContext*>(ctx->children[1]);
+    if (!expr)ABORT();
+    auto subExpr = self(expr);
+    parenExpr->sub = subExpr;
+    parenExpr->type = subExpr->type;
+    parenExpr->cate = subExpr->cate;
+    return parenExpr;
   }
 
   ABORT();
@@ -363,6 +675,12 @@ Ast2Asg::operator()(ast::StatementContext* ctx)
     return self(p);
 
   if (auto p = ctx->jumpStatement())
+    return self(p);
+  
+  if (auto p = ctx->selectionStatement())
+    return self(p);
+
+  if (auto p = ctx->iterationStatement())
     return self(p);
 
   ABORT();
@@ -417,7 +735,57 @@ Ast2Asg::operator()(ast::JumpStatementContext* ctx)
     return ret;
   }
 
+  if(ctx->Break()){
+    auto ret = make<BreakStmt>();
+    // TODO BreakStmt::Stmt 暂时不知道放什么
+    return ret;
+  }
+
+  if(ctx->Continue()){
+    // TODO ContinueStmt::Stmt 暂时不知道放什么
+    auto ret = make<ContinueStmt>();
+    return ret;
+  }
+
   ABORT();
+}
+
+Stmt* 
+Ast2Asg::operator()(ast::SelectionStatementContext* ctx){
+  auto ifStmt = make<IfStmt>();
+  auto exprs = ctx->expression();
+  auto stmts = ctx->statement();
+  if(exprs.empty() || stmts.empty())ABORT();
+  // 处理if
+  ifStmt->cond = self(exprs[0]);
+  ifStmt->then = self(stmts[0]);
+
+  // 处理多个else if
+  auto curIfStmt = ifStmt;
+  if(exprs.size() > stmts.size())ABORT();
+  for(size_t i = 1;i<exprs.size();i++){
+    auto elseIfStmt = make<IfStmt>();
+    elseIfStmt->cond = self(exprs[i]);
+    elseIfStmt->then = self(stmts[i]);
+    curIfStmt->else_ = elseIfStmt;
+    curIfStmt = elseIfStmt;
+  }
+
+  // 处理else
+  if(stmts.size() > exprs.size()){
+    auto elseStmt = self(stmts[stmts.size()-1]);
+    curIfStmt->else_ = elseStmt;
+  }
+
+  return ifStmt;
+}
+
+Stmt* 
+Ast2Asg::operator()(ast::IterationStatementContext* ctx){
+  auto whileStmt = make<WhileStmt>();
+  whileStmt->cond = self(ctx->expression());
+  whileStmt->body = self(ctx->statement());
+  return whileStmt;
 }
 
 //==============================================================================
@@ -452,19 +820,28 @@ Ast2Asg::operator()(ast::FunctionDefinitionContext* ctx)
   auto sq = self(ctx->declarationSpecifiers());
   type->spec = sq.first, type->qual = sq.second;
 
-  auto [texp, name] = self(ctx->directDeclarator(), nullptr);
-  auto funcType = make<FunctionType>();
-  funcType->sub = texp;
+  auto [texp, name] = self(ctx->declarator(), nullptr);
+  auto funcType = texp->dcst<FunctionType>();
+  ASSERT(funcType);
   type->texp = funcType;
   ret->name = std::move(name);
 
   Symtbl localDecls(self);
 
+  // 添加函数参数
+  for(auto decl : this->parsedParams){
+    // 定义时的参数则加入到符号表
+    localDecls[decl->name] = decl;
+    // 参入加入函数定义
+    ret->params.push_back(decl);
+  }
+
+  this->parsedParams.clear();
+
   // 函数定义在签名之后就加入符号表，以允许递归调用
   (*mSymtbl)[ret->name] = ret;
 
   ret->body = self(ctx->compoundStatement());
-
   return ret;
 }
 
@@ -484,11 +861,16 @@ Ast2Asg::operator()(ast::InitDeclaratorContext* ctx, SpecQual sq)
     type->texp = funcType;
 
     fdecl->name = std::move(name);
-    for (auto p : funcType->params) {
-      auto paramDecl = make<VarDecl>();
-      paramDecl->type = p;
-      fdecl->params.push_back(paramDecl);
+    // for (auto p : funcType->params) {
+    //   auto paramDecl = make<VarDecl>();
+    //   paramDecl->type = p;
+    //   fdecl->params.push_back(paramDecl);
+    // }
+    // 解析的逻辑移到函数中，这是为了支持声明时也可获取参数名称
+    for(auto decl : this->parsedParams){
+      fdecl->params.push_back(decl);
     }
+    this->parsedParams.clear();
 
     if (ctx->initializer())
       ABORT();
@@ -519,5 +901,6 @@ Ast2Asg::operator()(ast::InitDeclaratorContext* ctx, SpecQual sq)
   (*mSymtbl)[ret->name] = ret;
   return ret;
 }
+
 
 } // namespace asg

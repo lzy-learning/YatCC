@@ -9,6 +9,9 @@ using ast = SYsUParser;
 
 class Ast2Asg
 {
+private:
+  // 保存函数解析时的形式参数，因为在声明或定义时都需要其形式参数名称
+  std::vector<Decl*> parsedParams;
 public:
   Obj::Mgr& mMgr;
 
@@ -42,11 +45,24 @@ public:
 
   Expr* operator()(ast::AssignmentExpressionContext* ctx);
 
-  Expr* operator()(ast::AdditiveExpressionContext* ctx);
+  Expr* operator()(ast::PostfixExpressionContext* ctx);
 
   Expr* operator()(ast::UnaryExpressionContext* ctx);
 
-  Expr* operator()(ast::PostfixExpressionContext* ctx);
+  Expr* operator()(ast::AdditiveExpressionContext* ctx);
+
+  Expr* operator()(ast::MultiplicativeExpressionContext* ctx);
+
+  Expr* operator()(ast::RelationalExpressionContext* ctx);
+
+  Expr* operator()(ast::EqualityExpressionContext* ctx);
+
+  Expr* operator()(ast::LogicalAndExpressionContext* ctx);
+
+  Expr* operator()(ast::LogicalOrExpressionContext* ctx);
+
+
+  std::vector<Expr*> operator()(ast::ArgumentExpressionListContext* ctx);
 
   Expr* operator()(ast::PrimaryExpressionContext* ctx);
 
@@ -64,6 +80,10 @@ public:
 
   Stmt* operator()(ast::JumpStatementContext* ctx);
 
+  Stmt* operator()(ast::SelectionStatementContext* ctx);
+
+  Stmt* operator()(ast::IterationStatementContext* ctx);
+
   //============================================================================
   // 声明
   //============================================================================
@@ -73,6 +93,10 @@ public:
   FunctionDecl* operator()(ast::FunctionDefinitionContext* ctx);
 
   Decl* operator()(ast::InitDeclaratorContext* ctx, SpecQual sq);
+
+  Decl* operator()(ast::ParameterDeclarationContext* ctx);
+
+  void operator()(ast::ParameterListContext* ctx);
 
 private:
   struct Symtbl;

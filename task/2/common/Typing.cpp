@@ -269,6 +269,7 @@ Typing::operator()(CallExpr* obj)
   f2p->sub = obj->head;
   obj->head = f2p;
 
+  // int a = fexp->params.size(), b = obj->args.size();
   if (fexp->params.size() != obj->args.size())
     ABORT();
 
@@ -383,7 +384,9 @@ Typing::operator()(ReturnStmt* obj)
 {
   auto& ftype = obj->func->type;
   auto ftexp = dynamic_cast<FunctionType*>(ftype->texp);
-  if (ftexp == nullptr || ftexp->sub != nullptr)
+  if (ftexp == nullptr)
+    ABORT();
+  if (ftexp->sub != nullptr)
     ABORT();
 
   switch (ftype->spec) {

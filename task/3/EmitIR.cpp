@@ -1,6 +1,4 @@
 #include "EmitIR.hpp"
-#include <functional>
-#include <llvm/IR/ValueSymbolTable.h>
 #include <llvm/Transforms/Utils/ModuleUtils.h>
 
 #define self (*this)
@@ -35,41 +33,43 @@ EmitIR::operator()(const Type* type)
 {
   if (type->texp == nullptr) {
     switch (type->spec) {
-      case Type::Spec::kInt:
+      case Type::Spec::kInt: {
         return llvm::Type::getInt32Ty(mCtx);
-      // TODO: 在此添加对更多基础类型的处理
-      case Type::Spec::kVoid:
+      }
+      case Type::Spec::kVoid: {
         return llvm::Type::getVoidTy(mCtx);
-      case Type::Spec::kChar:
-        return llvm::IntegerType::get(mCtx, 8);
-      case Type::Spec::kLong:
-        return llvm::IntegerType::get(mCtx, 32);
-      case Type::Spec::kLongLong:
-        return llvm::IntegerType::get(mCtx, 64);
-
+      }
       default:
         ABORT();
     }
   }
 
-  // 子类型的信息，
   Type subt;
   subt.spec = type->spec;
   subt.qual = type->qual;
-  subt.texp = type->texp->sub; // texp就是TypeExpr的简写，表示类型表达式
+  subt.texp = type->texp->sub;
 
-  // TODO: 在此添加对指针类型、数组类型和函数类型的处理
+  // 数组类型声明处理
+  if (auto p = type->texp->dcst<ArrayType>()) {
+    // 递归处理多维数组
+    llvm::Type* subType = self(&subt);
+
+    ASSERT(p->len != ArrayType::kUnLen);
+    llvm::ArrayType* arrayType = llvm::ArrayType::get(subType, p->len);
+    return arrayType;
+  }
+
+  // 长度未知的数组作函数参数时退化为指针类型
+  if (auto p = type->texp->dcst<PointerType>()) {
+    return llvm::PointerType::get(self(&subt), 0);
+  }
 
   if (auto p = type->texp->dcst<FunctionType>()) {
     std::vector<llvm::Type*> pty;
-    // TODO: 在此添加对函数参数类型的处理
-    for (auto&& i : p->params)
-      pty.push_back(self(i));
+    // 处理函数参数类型
+    for (auto&& paramTy : p->params)
+      pty.push_back(self(paramTy));
     return llvm::FunctionType::get(self(&subt), std::move(pty), false);
-  } else if (auto p = type->texp->dcst<PointerType>()) {
-    return llvm::PointerType::get(self(&subt), 0);
-  } else if (auto p = type->texp->dcst<ArrayType>()) {
-    return llvm::ArrayType::get(self(&subt), p->len);
   }
 
   ABORT();
@@ -82,27 +82,44 @@ EmitIR::operator()(const Type* type)
 llvm::Value*
 EmitIR::operator()(Expr* obj)
 {
-  // TODO: 在此添加对更多表达式处理的跳转
   if (auto p = obj->dcst<IntegerLiteral>())
     return self(p);
-  else if (auto p = obj->dcst<StringLiteral>())
+
+  if (auto p = obj->dcst<DeclRefExpr>())
     return self(p);
-  else if (auto p = obj->dcst<DeclRefExpr>())
+
+  if (auto p = obj->dcst<ImplicitCastExpr>())
     return self(p);
-  else if (auto p = obj->dcst<ParenExpr>())
+
+  if (auto p = obj->dcst<BinaryExpr>())
     return self(p);
-  else if (auto p = obj->dcst<UnaryExpr>())
+
+  if (auto p = obj->dcst<UnaryExpr>())
     return self(p);
-  else if (auto p = obj->dcst<BinaryExpr>())
+
+  if (auto p = obj->dcst<ParenExpr>())
     return self(p);
-  else if (auto p = obj->dcst<CallExpr>())
+
+  if (auto p = obj->dcst<InitListExpr>())
+    ABORT();
+
+  if (auto p = obj->dcst<TypeExpr>())
+    ABORT();
+
+  if (auto p = obj->dcst<StringLiteral>()) {
+    std::string val = p->val;
+    ABORT();
+  }
+
+  if (auto p = obj->dcst<CallExpr>()) {
     return self(p);
-  else if (auto p = obj->dcst<InitListExpr>())
-    return self(p);
-  else if (auto p = obj->dcst<ImplicitInitExpr>())
-    return self(p);
-  else if (auto p = obj->dcst<ImplicitCastExpr>())
-    return self(p);
+  }
+
+  if (auto p = obj->dcst<ImplicitInitExpr>())
+    ABORT();
+
+  if (obj == nullptr)
+    ABORT();
 
   ABORT();
 }
@@ -113,309 +130,193 @@ EmitIR::operator()(IntegerLiteral* obj)
   return llvm::ConstantInt::get(self(obj->type), obj->val);
 }
 
-// TODO: 在此添加对更多表达式类型的处理
 llvm::Value*
-EmitIR::operator()(StringLiteral* obj)
+EmitIR::operator()(asg::BinaryExpr* obj)
 {
-  return llvm::ConstantDataArray::getString(mCtx, llvm::StringRef(obj->val));
-}
+  llvm::Value *lftVal, *rhtVal;
 
-llvm::Value*
-EmitIR::operator()(DeclRefExpr* obj)
-{
+  lftVal = self(obj->lft);
+
   auto& irb = *mCurIrb;
-  if (mCurFunc != nullptr) {
-    if (mCurFunc->getValueSymbolTable()->lookup(obj->decl->name + ".addr") !=
-        nullptr) {
-      llvm::Value* a =
-        mCurFunc->getValueSymbolTable()->lookup(obj->decl->name + ".addr");
-      // 这里不要load，后面有ImplicitCast帮你load，这里主要还是找到变量的地址
-      return a;
-    } else if (mCurFunc->getValueSymbolTable()->lookup(obj->decl->name) !=
-               nullptr) {
-      llvm::Value* a = mCurFunc->getValueSymbolTable()->lookup(obj->decl->name);
-      return a;
-    } else
-      return mMod.getGlobalVariable(obj->decl->name);
-  }
-  return mMod.getGlobalVariable(obj->decl->name);
+  rhtVal = self(obj->rht);
 
-  // 也可以在处理变量声明的时候将CreateAlloca返回值存在obj的any字段中
-  // return reinterpret_cast<llvm::Value*>(obj->decl->any);
-}
+  auto lftConstantInt = llvm::dyn_cast<llvm::ConstantInt>(lftVal);
+  auto rhtConstantInt = llvm::dyn_cast<llvm::ConstantInt>(rhtVal);
 
-llvm::Value*
-EmitIR::operator()(ParenExpr* obj)
-{
-  return self(obj->sub);
-}
-
-llvm::Value*
-EmitIR::operator()(UnaryExpr* obj)
-{
   switch (obj->op) {
-    case UnaryExpr::Op::kNot: {
-      llvm::Value* boolValue = self(obj->sub);
-      if (!boolValue->getType()->isIntegerTy(1))
-        boolValue = mCurIrb->CreateICmpNE(
-          boolValue, llvm::ConstantInt::get(mCurIrb->getInt32Ty(), 0));
-      return mCurIrb->CreateNot(boolValue);
-    }
-    case UnaryExpr::Op::kNeg: {
-      return mCurIrb->CreateNeg(self(obj->sub));
-    }
-    case UnaryExpr::Op::kPos: {
-      return self(obj->sub);
-    }
-    case UnaryExpr::Op::kINVALID: {
-      ABORT();
-    }
-    default:
-      ABORT();
-  }
-}
-llvm::Value*
-EmitIR::operator()(BinaryExpr* obj)
-{
-  // if (obj->op == BinaryExpr::kIndex) {
-  //   std::vector<llvm::Value*> idxList = { mCurIrb->CreateSExt(self(obj->rht), llvm::Type::getInt64Ty(mCtx)) };
-  //   llvm::Value* arr = nullptr;
-  //   llvm::ArrayType* arrType = nullptr;
-  //   std::function<void(Expr*)> handleFetchArray = [&](Expr* expr) {
-  //     if (expr->dcst<ImplicitCastExpr>() != nullptr) {
-  //       auto cast = expr->dcst<ImplicitCastExpr>();
-  //       if (cast->sub->dcst<DeclRefExpr>() != nullptr) {
-  //         arr = mCurFunc->getValueSymbolTable()->lookup(
-  //           cast->sub->dcst<DeclRefExpr>()->decl->name);
-  //         if (arr == nullptr)
-  //           arr = mMod.getGlobalVariable(
-  //             cast->sub->dcst<DeclRefExpr>()->decl->name);
-  //         arrType = llvm::dyn_cast<llvm::ArrayType>(
-  //           self(cast->sub->dcst<DeclRefExpr>()->decl->type));
-  //       } else if (cast->sub->dcst<BinaryExpr>() != nullptr) {
-  //         auto binaryExpr = cast->sub->dcst<BinaryExpr>();
-  //         idxList.push_back(mCurIrb->getInt64(
-  //           llvm::dyn_cast<llvm::ConstantInt>(self(binaryExpr->rht))
-  //             ->getZExtValue()));
-  //         handleFetchArray(binaryExpr->lft);
-  //       } else
-  //         ABORT();
-  //     }
-  //   };
-  //   handleFetchArray(obj->lft);
-  //   arr = mCurIrb->CreateLoad(arrType, arr);
-  //   if (arr->getType()->isArrayTy()) {
-  //     idxList.push_back(mCurIrb->getInt64(0));
-  //     std::reverse(idxList.begin(), idxList.end());
-  //     llvm::Value* element = mCurIrb->CreateInBoundsGEP(arrType, arr, idxList);
-  //     return element;
-  //   }else{
-  //     std::reverse(idxList.begin(), idxList.end());
-  //     llvm::Value* element = mCurIrb->CreateInBoundsGEP(mCurIrb->getInt32Ty(), arr, idxList);
-  //     return element;
-  //   }
-  // }
-  // 在条件语句中，&&和||的短路求值实现
-  if (obj->op == BinaryExpr::kAnd) {
-    llvm::Value* lft = self(obj->lft);
-    if (!lft->getType()->isIntegerTy(1))
-      lft = mCurIrb->CreateICmpNE(
-        lft, llvm::ConstantInt::get(mCurIrb->getInt32Ty(), 0));
-
-    auto continueJudgeBlock =
-      llvm::BasicBlock::Create(mCtx, "land.lhs.true", mCurFunc);
-
-    mShortCircuitAndValue.push(lft);
-    mShortCircuitAndBlock.push(mCurIrb->GetInsertBlock());
-    mShortCircuitAndBlock.push(continueJudgeBlock);
-
-    mCurIrb->SetInsertPoint(continueJudgeBlock);
-    llvm::Value* rht = self(obj->rht);
-
-    mLandLhsValues.push(rht);
-    mLandLhsBlocks.push(continueJudgeBlock);
-    return rht;
-  }
-  if (obj->op == BinaryExpr::kOr) {
-    llvm::Value* lft = self(obj->lft);
-    if (!lft->getType()->isIntegerTy(1))
-      lft = mCurIrb->CreateICmpNE(
-        lft, llvm::ConstantInt::get(mCurIrb->getInt32Ty(), 0));
-    lft = mCurIrb->CreateICmpNE(
-      lft, llvm::ConstantInt::get(mCurIrb->getInt1Ty(), 1));
-
-    llvm::IRBuilderBase::InsertPoint savedInsertPoint = mCurIrb->saveIP();
-
-    auto continueJudgeBlock =
-      llvm::BasicBlock::Create(mCtx, "land.lhs.false", mCurFunc);
-
-    if (!mShortCircuitAndBlock.empty()) {
-      llvm::BasicBlock* nxt = mShortCircuitAndBlock.top();
-      mShortCircuitAndBlock.pop();
-      if (mShortCircuitAndBlock.empty())
-        ABORT();
-      llvm::BasicBlock* cur = mShortCircuitAndBlock.top();
-      mShortCircuitAndBlock.pop();
-      llvm::Value* judgeCond = mShortCircuitAndValue.top();
-      mShortCircuitAndValue.pop();
-      mCurIrb->SetInsertPoint(cur);
-      mCurIrb->CreateCondBr(judgeCond, nxt, continueJudgeBlock);
-    }
-    mCurIrb->restoreIP(savedInsertPoint);
-
-    mShortCircuitOrValue.push(lft);
-    mShortCircuitOrBlock.push(mCurIrb->GetInsertBlock());
-    mShortCircuitOrBlock.push(continueJudgeBlock);
-
-    mCurIrb->SetInsertPoint(continueJudgeBlock);
-    llvm::Value* rht = self(obj->rht);
-    return rht;
-  }
-  llvm::Value* lft = self(obj->lft);
-  llvm::Value* rht = self(obj->rht);
-  switch (obj->op) {
-    case BinaryExpr::kMul: {
-      return mCurIrb->CreateMul(lft, rht);
-    }
-    case BinaryExpr::kDiv: {
-      return mCurIrb->CreateSDiv(lft, rht);
-    }
-    case BinaryExpr::kMod: {
-      return mCurIrb->CreateSRem(lft, rht);
-    }
     case BinaryExpr::kAdd: {
-      return mCurIrb->CreateAdd(lft, rht);
+      if (lftConstantInt && rhtConstantInt) {
+        return llvm::ConstantInt::get(lftConstantInt->getType(),
+                                      lftConstantInt->getValue() +
+                                        rhtConstantInt->getValue());
+      }
+      return irb.CreateAdd(lftVal, rhtVal);
     }
+
+    case BinaryExpr::kAssign:
+      return irb.CreateStore(rhtVal, lftVal);
+
     case BinaryExpr::kSub: {
-      return mCurIrb->CreateSub(lft, rht);
+      if (lftConstantInt && rhtConstantInt) {
+        return llvm::ConstantInt::get(lftConstantInt->getType(),
+                                      lftConstantInt->getValue() -
+                                        rhtConstantInt->getValue());
+      }
+      return irb.CreateSub(lftVal, rhtVal);
     }
-    case BinaryExpr::kGt: {
-      return mCurIrb->CreateICmpSGT(lft, rht);
-    }
-    case BinaryExpr::kLt: {
-      return mCurIrb->CreateICmpSLT(lft, rht);
-    }
-    case BinaryExpr::kGe: {
-      return mCurIrb->CreateICmpSGE(lft, rht);
-    }
-    case BinaryExpr::kLe: {
-      return mCurIrb->CreateICmpSLE(lft, rht);
-    }
-    case BinaryExpr::kEq: {
-      return mCurIrb->CreateICmpEQ(lft, rht);
-    }
-    case BinaryExpr::kNe: {
-      return mCurIrb->CreateICmpNE(lft, rht);
-    }
-    // case BinaryExpr::kAnd: {
-    //   if (!lft->getType()->isIntegerTy(1))
-    //     lft = mCurIrb->CreateICmpNE(
-    //       lft, llvm::ConstantInt::get(mCurIrb->getInt32Ty(), 0));
-    //   if (!rht->getType()->isIntegerTy(1))
-    //     rht = mCurIrb->CreateICmpNE(
-    //       rht, llvm::ConstantInt::get(mCurIrb->getInt32Ty(), 0));
-    //   return mCurIrb->CreateAnd(lft, rht);
-    // }
-    // case BinaryExpr::kOr: {
-    //   if (!lft->getType()->isIntegerTy(1))
-    //     lft = mCurIrb->CreateICmpNE(
-    //       lft, llvm::ConstantInt::get(mCurIrb->getInt32Ty(), 0));
-    //   if (!rht->getType()->isIntegerTy(1))
-    //     rht = mCurIrb->CreateICmpNE(
-    //       rht, llvm::ConstantInt::get(mCurIrb->getInt32Ty(), 0));
-    //   return mCurIrb->CreateOr(lft, rht);
-    // }
-    case BinaryExpr::kAssign: {
-      return mCurIrb->CreateStore(rht, lft);
-    }
-    case BinaryExpr::kComma: {
-      return rht;
-    }
+
+    case BinaryExpr::kMul:
+      return irb.CreateMul(lftVal, rhtVal);
+
+    case BinaryExpr::kDiv:
+      return irb.CreateSDiv(lftVal, rhtVal);
+
+    case BinaryExpr::kMod:
+      return irb.CreateSRem(lftVal, rhtVal);
+
+    case BinaryExpr::kGt:
+      return irb.CreateICmpSGT(lftVal, rhtVal);
+
+    case BinaryExpr::kLt:
+      return irb.CreateICmpSLT(lftVal, rhtVal);
+
+    case BinaryExpr::kGe:
+      return irb.CreateICmpSGE(lftVal, rhtVal);
+
+    case BinaryExpr::kLe:
+      return irb.CreateICmpSLE(lftVal, rhtVal);
+
+    case BinaryExpr::kEq:
+      return irb.CreateICmpEQ(lftVal, rhtVal);
+
+    case BinaryExpr::kNe:
+      return irb.CreateICmpNE(lftVal, rhtVal);
+
+    case BinaryExpr::kAnd:
+      return irb.CreateAnd(lftVal, rhtVal);
+
+    case BinaryExpr::kOr:
+      return irb.CreateOr(lftVal, rhtVal);
+
     case BinaryExpr::kIndex: {
-      // rht始终是一个IntegerLiteral，对应着数组下标
-      // 在llvm中对通过数组下标取值，会先发生一个ArrayToPointerDecay的隐式类型转换，所以我们在这里只需要操作指针
-      return mCurIrb->CreateInBoundsGEP(
-        self(obj->type),
-        lft,
-        { mCurIrb->CreateSExt(rht, llvm::Type::getInt64Ty(mCtx)) });
+      return mCurIrb->CreateInBoundsGEP(self(obj->type), lftVal, rhtVal);
     }
+
     default:
       ABORT();
   }
 }
-llvm::Value*
-EmitIR::operator()(CallExpr* obj)
-{
-  std::string funcName =
-    obj->head->dcst<ImplicitCastExpr>()->sub->dcst<DeclRefExpr>()->decl->name;
-  llvm::Function* func = mMod.getFunction(funcName);
-  unsigned int argsNum = (obj->args).size();
-  std::vector<llvm::Value*> args(argsNum, nullptr);
-  for (int i = 0; i < argsNum; i++) {
-    args[i] = self(obj->args[i]);
-  }
-
-  return mCurIrb->CreateCall(func, llvm::ArrayRef<llvm::Value*>(args));
-}
-llvm::Value*
-EmitIR::operator()(InitListExpr* obj)
-{
-  // std::vector<llvm::Value*> args(obj->list.size(), nullptr);
-  // int k = 0;
-  // for (auto&& expr : obj->list) {
-  //   args[k++] = self(expr);
-  // }
-  // return args;
-  return nullptr;
-}
-// 隐式初始化表达式，一般用于int a[5] = {};这种情况
-llvm::Value*
-EmitIR::operator()(ImplicitInitExpr* obj)
-{
-  return nullptr;
-}
 
 llvm::Value*
-EmitIR::operator()(ImplicitCastExpr* obj)
+EmitIR::operator()(asg::ImplicitCastExpr* obj)
 {
   auto sub = self(obj->sub);
-  auto& irb = *mCurIrb;
 
+  auto& irb = *mCurIrb;
   switch (obj->kind) {
     case ImplicitCastExpr::kLValueToRValue: {
       auto ty = self(obj->sub->type);
       auto loadVal = irb.CreateLoad(ty, sub);
       return loadVal;
     }
-    case ImplicitCastExpr::kIntegralCast: {
-      auto srcType = self(obj->sub->type);
-      auto destType = self(obj->type);
 
-      auto castVal = irb.CreateIntCast(sub, destType, true);
-      return castVal;
+    // 数组取值
+    case ImplicitCastExpr::kArrayToPointerDecay: {
+      // auto arrType = llvm::dyn_cast<llvm::ArrayType>(self(obj->sub->type));
+      // ASSERT(arrType);
+      // llvm::Type* eleType = arrType->getElementType();
+      // std::vector<llvm::Value*> idxList = { irb.getInt64(0), irb.getInt64(0)
+      // }; return irb.CreateInBoundsGEP(arrType, sub, idxList);
+      return sub;
     }
+
+    // 函数指针
     case ImplicitCastExpr::kFunctionToPointerDecay: {
       return sub;
     }
-    case ImplicitCastExpr::kNoOp: {
+
+    default:
+      ABORT();
+  }
+}
+
+llvm::Value*
+EmitIR::operator()(asg::DeclRefExpr* obj)
+{
+  // 在LLVM IR层面，左值体现为返回指向值的指针
+  // 在ImplicitCastExpr::kLValueToRValue中发射load指令从而变成右值
+  // 在定义时创建的llvm::Value*放在any域
+  return reinterpret_cast<llvm::Value*>(obj->decl->any);
+}
+
+llvm::Value*
+EmitIR::operator()(asg::UnaryExpr* obj)
+{
+  auto sub = self(obj->sub);
+  auto subConstant = llvm::dyn_cast<llvm::ConstantInt> (sub);
+  switch (obj->op) {
+    case UnaryExpr::Op::kNeg: {
+      if(subConstant){
+        return llvm::ConstantInt::get(subConstant->getType(), -subConstant->getValue());
+      }
+      auto negInst = mCurIrb->CreateNeg(sub);
+      obj->any = negInst;
+      return negInst;
+    }
+    case UnaryExpr::Op::kPos: {
+      obj->any = sub;
       return sub;
     }
-    case ImplicitCastExpr::kArrayToPointerDecay: {
-      auto arrayType = llvm::dyn_cast<llvm::ArrayType>(self(obj->sub->type));
-      llvm::Type* elementType = arrayType->getElementType();
-      std::vector<llvm::Value*> idxList = { irb.getInt64(0), irb.getInt64(0) };
-      // while (elementType->isArrayTy()) {
-      //   idxList.push_back(irb.getInt64(0));
-      //   elementType = elementType->getArrayElementType();
-      // }
-      return irb.CreateInBoundsGEP(arrayType, sub, idxList);
-    }
-    case ImplicitCastExpr::kINVALID: {
-      return llvm::ConstantPointerNull::get(irb.getInt8PtrTy());
+    case UnaryExpr::Op::kNot: {
+      // 对于 ! 运算符，如果是i32则需要与0进行比较后再进行xor运算
+      if (!sub->getType()->isIntegerTy(1))
+        sub =
+          mCurIrb->CreateICmpNE(sub, llvm::ConstantInt::get(sub->getType(), 0));
+      return mCurIrb->CreateXor(sub, llvm::ConstantInt::get(sub->getType(), 1));
     }
     default:
       ABORT();
   }
+  ABORT();
+  return nullptr;
+}
+
+llvm::Value*
+EmitIR::operator()(asg::ParenExpr* obj)
+{
+  ASSERT(obj->sub);
+  return self(obj->sub);
+}
+
+std::vector<llvm::Value*>
+EmitIR::operator()(asg::InitListExpr* obj)
+{
+  std::vector<llvm::Value*> ret;
+  for (auto&& init : obj->list) {
+    // 展平初始化Value
+    if (auto initList = init->dcst<InitListExpr>()) {
+      for (auto&& val : self(initList))
+        ret.push_back(val);
+    }
+    // 0填充
+    else if (init->dcst<ImplicitInitExpr>()) {
+      return ret;
+    } else {
+      ret.push_back(self(init));
+    }
+  }
+  return ret;
+}
+
+llvm::Value*
+EmitIR::operator()(asg::CallExpr* obj)
+{
+  std::vector<llvm::Value*> args;
+  for (auto&& expr : obj->args)
+    args.push_back(self(expr));
+  auto callee = llvm::cast<llvm::Function>(self(obj->head));
+  ASSERT(callee);
+  return mCurIrb->CreateCall(callee, args);
 }
 
 //==============================================================================
@@ -425,36 +326,55 @@ EmitIR::operator()(ImplicitCastExpr* obj)
 void
 EmitIR::operator()(Stmt* obj)
 {
-  // TODO: 在此添加对更多Stmt类型的处理的跳转
-
   if (auto p = obj->dcst<CompoundStmt>())
     return self(p);
+
   if (auto p = obj->dcst<ReturnStmt>())
     return self(p);
-  if (auto p = obj->dcst<NullStmt>())
-    return self(p);
+
   if (auto p = obj->dcst<DeclStmt>())
     return self(p);
+
   if (auto p = obj->dcst<ExprStmt>())
     return self(p);
+
   if (auto p = obj->dcst<IfStmt>())
     return self(p);
+
   if (auto p = obj->dcst<WhileStmt>())
     return self(p);
+
   if (auto p = obj->dcst<BreakStmt>())
     return self(p);
+
   if (auto p = obj->dcst<ContinueStmt>())
     return self(p);
+
+  if (auto p = obj->dcst<NullStmt>())
+    return self(p);
+
   ABORT();
 }
 
-// TODO: 在此添加对更多Stmt类型的处理
+void
+EmitIR::operator()(asg::DeclStmt* obj)
+{
+  for (auto&& decl : obj->decls) {
+    self(decl);
+  }
+}
+
+void
+EmitIR::operator()(asg::ExprStmt* obj)
+{
+  ASSERT(obj->expr);
+  self(obj->expr);
+}
 
 void
 EmitIR::operator()(CompoundStmt* obj)
 {
   // TODO: 可以在此添加对符号重名的处理
-  // 因为不同作用域的变量可能重名，所以需要重命名
   for (auto&& stmt : obj->subs)
     self(stmt);
 }
@@ -471,206 +391,156 @@ EmitIR::operator()(ReturnStmt* obj)
     retVal = self(obj->expr);
 
   mCurIrb->CreateRet(retVal);
-  // auto exitBb = llvm::BasicBlock::Create(mCtx, "return_exit", mCurFunc);
-  // mCurIrb = std::make_unique<llvm::IRBuilder<>>(exitBb);
+
+  auto exitBb = llvm::BasicBlock::Create(mCtx, "return_exit", mCurFunc);
+  mCurIrb->SetInsertPoint(exitBb);
 }
 
 void
-EmitIR::operator()(NullStmt* obj)
+EmitIR::operator()(asg::IfStmt* obj)
 {
-  // auto& irb = *mCurIrb;
-  // irb.CreateRetVoid();
-}
+  // 创建相关基本块
+  // 在Create时不指定Parent和InsertBefore参数，基本块就暂时不会被插入
+  llvm::BasicBlock* thenBB = llvm::BasicBlock::Create(mCtx);
+  llvm::BasicBlock* mergeBB = llvm::BasicBlock::Create(mCtx);
+  llvm::BasicBlock* elseBB = nullptr;
 
-void
-EmitIR::operator()(DeclStmt* obj)
-{
-  for (auto&& decl : obj->decls)
-    self(decl);
-}
-void
-EmitIR::operator()(ExprStmt* obj)
-{
-  self(obj->expr);
-}
-void
-EmitIR::operator()(IfStmt* obj)
-{
-  // 后续补充短路求值思路，也就是多个&&语句的时候，当表达式为false的时候就不用判断后续的表达式了
-  llvm::Value* condVal = self(obj->cond);
-  if (!condVal->getType()->isIntegerTy(1))
-    condVal = mCurIrb->CreateICmpNE(
-      condVal, llvm::ConstantInt::get(condVal->getType(), 0));
-  auto thenBb = llvm::BasicBlock::Create(mCtx, "if.then", mCurFunc);
-  auto elseBb = llvm::BasicBlock::Create(mCtx, "if.else", mCurFunc);
-  mCurIrb->CreateCondBr(condVal, thenBb, elseBb);
+  // 使用短路求值
+  // auto cond = self(obj->cond);
+  // if (obj->else_) {
+  //   elseBB = llvm::BasicBlock::Create(mCtx);
+  //   mCurIrb->CreateCondBr(cond, thenBB, elseBB);
+  // } else {
+  //   mCurIrb->CreateCondBr(cond, thenBB, mergeBB);
+  // }
+  if (obj->else_)
+    elseBB = llvm::BasicBlock::Create(mCtx);
 
-  while (!mShortCircuitAndBlock.empty()) {
-    llvm::BasicBlock* nxt = mShortCircuitAndBlock.top();
-    mShortCircuitAndBlock.pop();
-    if (mShortCircuitAndBlock.empty())
-      ABORT();
-    llvm::BasicBlock* cur = mShortCircuitAndBlock.top();
-    mShortCircuitAndBlock.pop();
-    llvm::Value* jumpVal = mShortCircuitAndValue.top();
-    mShortCircuitAndValue.pop();
-    mCurIrb->SetInsertPoint(cur);
-    mCurIrb->CreateCondBr(jumpVal, nxt, elseBb);
-  }
-  while (!mShortCircuitOrBlock.empty()) {
-    llvm::BasicBlock* nxt = mShortCircuitOrBlock.top();
-    mShortCircuitOrBlock.pop();
-    if (mShortCircuitOrBlock.empty())
-      ABORT();
-    llvm::BasicBlock* cur = mShortCircuitOrBlock.top();
-    mShortCircuitOrBlock.pop();
-    llvm::Value* jumpVal = mShortCircuitOrValue.top();
-    mShortCircuitOrValue.pop();
-    mCurIrb->SetInsertPoint(cur);
-    mCurIrb->CreateCondBr(jumpVal, nxt, thenBb);
-  }
+  emitCond(obj->cond, thenBB, obj->else_ ? elseBB : mergeBB);
 
-  mCurIrb->SetInsertPoint(thenBb);
-  if (obj->then != nullptr) {
-    self(obj->then);
-  }
-  mCurIrb->SetInsertPoint(elseBb);
-  if (obj->else_ != nullptr) {
+  // 翻译then基本块
+  mCurFunc->insert(mCurFunc->end(), thenBB);
+  mCurIrb->SetInsertPoint(thenBB);
+  self(obj->then);
+  // 如果没有return或者其他跳转，则将其连接指mergeBB
+  if (!mCurIrb->GetInsertBlock()->getTerminator())
+    mCurIrb->CreateBr(mergeBB);
+
+  // 翻译else基本块
+  if (obj->else_) {
+    mCurFunc->insert(mCurFunc->end(), elseBB);
+    mCurIrb->SetInsertPoint(elseBB);
     self(obj->else_);
+    if (!mCurIrb->GetInsertBlock()->getTerminator())
+      mCurIrb->CreateBr(mergeBB);
   }
-  auto endBb = llvm::BasicBlock::Create(mCtx, "if.end", mCurFunc);
 
-  mCurIrb->SetInsertPoint(thenBb);
-  if (thenBb->getTerminator() == nullptr &&
-      mPrepareToEndBlock.find(thenBb) == mPrepareToEndBlock.end())
-    mCurIrb->CreateBr(endBb);
-  mCurIrb->SetInsertPoint(elseBb);
-  if (elseBb->getTerminator() == nullptr &&
-      mPrepareToEndBlock.find(elseBb) == mPrepareToEndBlock.end())
-    mCurIrb->CreateBr(endBb);
-
-  if (!mBlockStack.empty()) {
-    llvm::BasicBlock* block = mBlockStack.top();
-    mBlockStack.pop();
-    if (block->getTerminator() == nullptr) {
-      mCurIrb->SetInsertPoint(block);
-      mCurIrb->CreateBr(endBb);
-    }
-  }
-  mCurIrb->SetInsertPoint(endBb);
-  mBlockStack.push(endBb);
+  mCurFunc->insert(mCurFunc->end(), mergeBB);
+  mCurIrb->SetInsertPoint(mergeBB);
 }
+
 void
-EmitIR::operator()(WhileStmt* obj)
+EmitIR::operator()(asg::WhileStmt* obj)
 {
-  auto condBb = llvm::BasicBlock::Create(mCtx, "while.cond", mCurFunc);
+  llvm::BasicBlock* condBB = llvm::BasicBlock::Create(mCtx, "", mCurFunc);
+  llvm::BasicBlock* bodyBB = llvm::BasicBlock::Create(mCtx);
+  llvm::BasicBlock* endBB = llvm::BasicBlock::Create(mCtx);
 
-  mCurIrb->CreateBr(condBb);
+  // 维护当前while结构
+  mBreakTargets.push(endBB);
+  mContinueTargets.push(condBB);
 
-  mCurIrb->SetInsertPoint(condBb);
-  llvm::Value* condVal = self(obj->cond);
-  if (!condVal->getType()->isIntegerTy(1))
-    condVal = mCurIrb->CreateICmpNE(
-      condVal, llvm::ConstantInt::get(condVal->getType(), 0));
-  
-  auto bodyBb = llvm::BasicBlock::Create(mCtx, "while.body", mCurFunc);
-  // 处理while循环中的||短路
-  while (!mShortCircuitOrBlock.empty()) {
-    llvm::BasicBlock* nxt = mShortCircuitOrBlock.top();
-    mShortCircuitOrBlock.pop();
-    if (mShortCircuitOrBlock.empty())
-      ABORT();
-    llvm::BasicBlock* cur = mShortCircuitOrBlock.top();
-    mShortCircuitOrBlock.pop();
-    llvm::Value* jumpVal = mShortCircuitOrValue.top();
-    mShortCircuitOrValue.pop();
-    mCurIrb->SetInsertPoint(cur);
-    mCurIrb->CreateCondBr(jumpVal, nxt, bodyBb);
-  }
+  // 当前块先跳转到条件块
+  mCurIrb->CreateBr(condBB);
 
-  // 需要保存&&短路，因为&&短路需要跳到while.end，而while.end必须等到obj->body翻译完后才创建
-  std::stack<llvm::BasicBlock*> storeAndBlock = mShortCircuitAndBlock;
-  std::stack<llvm::Value*> storeAndValue = mShortCircuitAndValue;
-  while(!mShortCircuitAndBlock.empty())mShortCircuitAndBlock.pop();
-  while(!mShortCircuitAndValue.empty())mShortCircuitAndValue.pop();
+  mCurIrb->SetInsertPoint(condBB);
 
-  mCurIrb->SetInsertPoint(bodyBb);
-  if (obj->body != nullptr) {
-    self(obj->body);
-  }
-  // 如果在循环体中有br语句，比如while套一个if，那么不需要给bodyBb加回到condBb的语句，而需要给if.end加
-  if (bodyBb->getTerminator() == nullptr) {
-    mCurIrb->SetInsertPoint(bodyBb);
-    mCurIrb->CreateBr(condBb);
-  }
+  // auto cond = self(obj->cond);
+  // mCurIrb->CreateCondBr(cond, bodyBB, endBB);
+  // 使用短路求值
+  emitCond(obj->cond, bodyBB, endBB);
 
-  auto endBb = llvm::BasicBlock::Create(mCtx, "while.end", mCurFunc);
-  while (!storeAndBlock.empty()) {
-    llvm::BasicBlock* nxt = storeAndBlock.top();
-    storeAndBlock.pop();
-    if (storeAndBlock.empty())
-      ABORT();
-    llvm::BasicBlock* cur = storeAndBlock.top();
-    storeAndBlock.pop();
-    llvm::Value* jumpVal = storeAndValue.top();
-    storeAndValue.pop();
-    mCurIrb->SetInsertPoint(cur);
-    mCurIrb->CreateCondBr(jumpVal, nxt, endBb);
-  }
-  
-  while (!mBreakStack.empty()) {
-    llvm::BasicBlock* breakBb = mBreakStack.top();
-    mBreakStack.pop();
-    mPrepareToEndBlock.erase(breakBb);
-    mCurIrb->SetInsertPoint(breakBb);
-    mCurIrb->CreateBr(endBb);
-  }
-  while (!mContinueStack.empty()) {
-    llvm::BasicBlock* continueBb = mContinueStack.top();
-    mContinueStack.pop();
-    mPrepareToEndBlock.erase(continueBb);
-    mCurIrb->SetInsertPoint(continueBb);
-    mCurIrb->CreateBr(condBb);
-  }
+  // 翻译body
+  mCurFunc->insert(mCurFunc->end(), bodyBB);
+  mCurIrb->SetInsertPoint(bodyBB);
+  self(obj->body);
+  if (!mCurIrb->GetInsertBlock()->getTerminator())
+    // 注意是跳回条件块，而不是endBB
+    mCurIrb->CreateBr(condBB);
 
-  if(condBb->getTerminator() == nullptr){
-    mCurIrb->SetInsertPoint(condBb);
-    mCurIrb->CreateCondBr(condVal, bodyBb, endBb);
-  }
+  // 插入end
+  mCurFunc->insert(mCurFunc->end(), endBB);
+  mCurIrb->SetInsertPoint(endBB);
 
-  while (!mBlockStack.empty()) {
-    llvm::BasicBlock* block = mBlockStack.top();
-    mBlockStack.pop();
-    if (block->getTerminator() == nullptr) {
-      mCurIrb->SetInsertPoint(block);
-      mCurIrb->CreateBr(condBb);
-    }
-  }
-
-  // 处理while短路求值过程中，land.lhs.*没有终结指令的问题
-  while(!mLandLhsBlocks.empty()){
-    if(mLandLhsBlocks.top()->getTerminator() == nullptr){
-      mCurIrb->SetInsertPoint(mLandLhsBlocks.top());
-      mCurIrb->CreateCondBr(mLandLhsValues.top(), bodyBb, endBb);
-    }
-    mLandLhsBlocks.pop();
-    mLandLhsValues.pop();
-  }
-
-  mCurIrb->SetInsertPoint(endBb);
-  mBlockStack.push(endBb);
+  // 当前while结构翻译完毕
+  if (mBreakTargets.empty() || mContinueTargets.empty())
+    ABORT();
+  mBreakTargets.pop();
+  mContinueTargets.pop();
 }
+
 void
-EmitIR::operator()(BreakStmt* obj)
+EmitIR::operator()(asg::BreakStmt* obj)
 {
-  mBreakStack.push(mCurIrb->GetInsertBlock());
-  mPrepareToEndBlock.insert(mCurIrb->GetInsertBlock());
+  ASSERT(!mBreakTargets.empty());
+  mCurIrb->CreateBr(mBreakTargets.top());
 }
+
 void
-EmitIR::operator()(ContinueStmt* obj)
+EmitIR::operator()(asg::ContinueStmt* obj)
 {
-  mContinueStack.push(mCurIrb->GetInsertBlock());
-  mPrepareToEndBlock.insert(mCurIrb->GetInsertBlock());
+  ASSERT(!mContinueTargets.empty());
+  mCurIrb->CreateBr(mContinueTargets.top());
+}
+
+void
+EmitIR::emitCond(asg::Expr* expr,
+                 llvm::BasicBlock* trueBB,
+                 llvm::BasicBlock* falseBB)
+{
+  llvm::Value* cond = nullptr;
+  // 如果是二元表达式&&或||则用短路求值，否则调用self(BinaryExpr*)重载进行计算
+  if (auto binaryExpr = expr->dcst<BinaryExpr>()) {
+    switch (binaryExpr->op) {
+      case BinaryExpr::Op::kAnd: {
+        // 左边表达式为true则跳转到right hand size basic block
+        auto rhsBB = llvm::BasicBlock::Create(mCtx, "land.rhs", mCurFunc);
+        emitCond(binaryExpr->lft, rhsBB, falseBB);
+        // 继续解析右边表达式
+        mCurIrb->SetInsertPoint(rhsBB);
+        emitCond(binaryExpr->rht, trueBB, falseBB);
+        return;
+      }
+      case BinaryExpr::Op::kOr: {
+        // 左边表达式为false则跳转到lor.rhs
+        auto rhsBB = llvm::BasicBlock::Create(mCtx, "lor.rhs", mCurFunc);
+        emitCond(binaryExpr->lft, trueBB, rhsBB);
+        mCurIrb->SetInsertPoint(rhsBB);
+        emitCond(binaryExpr->rht, trueBB, falseBB);
+        return;
+      }
+      default: {
+        // 如果是其他二元表达式则调用原始API进行解析
+        cond = self(binaryExpr);
+        break;
+      }
+    }
+  } else
+    cond = self(expr);
+
+  // 判断比对结果是否是i1类型，如果不是则用ICmpNE进行转换
+  ASSERT(cond);
+  if (!cond->getType()->isIntegerTy(1)) {
+    cond =
+      mCurIrb->CreateICmpNE(cond, llvm::ConstantInt::get(cond->getType(), 0));
+  }
+  mCurIrb->CreateCondBr(cond, trueBB, falseBB);
+}
+
+void
+EmitIR::operator()(asg::NullStmt* obj)
+{
+  return;
 }
 
 //==============================================================================
@@ -678,203 +548,226 @@ EmitIR::operator()(ContinueStmt* obj)
 //==============================================================================
 
 void
-EmitIR::operator()(Decl* obj)
+EmitIR::operator()(asg::Decl* obj)
 {
-  // TODO: 添加变量声明处理的跳转
-
-  if (auto p = obj->dcst<FunctionDecl>())
+  if (auto p = obj->dcst<asg::VarDecl>())
     return self(p);
 
-  else if (auto p = obj->dcst<VarDecl>())
+  if (auto p = obj->dcst<asg::FunctionDecl>())
     return self(p);
+
   ABORT();
 }
 
-// TODO: 添加变量声明的处理
 void
-EmitIR::operator()(VarDecl* obj)
+EmitIR::operator()(asg::VarDecl* obj)
 {
-  // 类型
-  llvm::Type* ty = self(obj->type);
+  // 解析类型
+  llvm::Type* ty;
 
-  // 局部变量声明
-  if (mCurFunc != nullptr) {
-    // 如果局部变量已经存在，则重新进行初始化
-    llvm::Value* var = mCurFunc->getValueSymbolTable()->lookup(obj->name);
-    if(var != nullptr){
-      llvm::Value* initVal = self(obj->init);
-      mCurIrb->CreateStore(initVal, var);
-      return;
-    }
+  // 创建全局变量
+  if (this->mCurFunc == nullptr) {
+    ty = self(obj->type);
+    bool isConst = obj->type->qual.const_;
+    if (obj->init == nullptr) {
+      // 设置0初始化函数
+      llvm::Constant* init = nullptr;
+      if (auto arrTy = llvm::dyn_cast<llvm::ArrayType>(ty)) {
+        init = llvm::ConstantAggregateZero::get(arrTy);
+      } else {
+        init = llvm::ConstantInt::get(ty, 0);
+      }
 
-    llvm::AllocaInst* alloc = mCurIrb->CreateAlloca(ty, nullptr, obj->name);
-    obj->any = alloc;
-    // 声明并初始化
-    if (obj->init != nullptr) {
-      if (dynamic_cast<InitListExpr*>(obj->init) != nullptr) {
-        // 递归处理初始化列表的函数
-        std::vector<llvm::Value*> initVals;
-        bool zeroFill = false; // 是否用0填充，如果出现ImplicitInitExpr则用0填充
-        std::function<void(InitListExpr * initListExpr)> handleInitListExpr =
-          [&](InitListExpr* initListExpr) -> void {
-          for (auto&& expr : initListExpr->list) {
-            if (expr->dcst<ImplicitInitExpr>() != nullptr) {
-              zeroFill = true;
-              continue;
-            }
-            // 注意二维数组的InitListExpr的形式
-            else if (expr->dcst<InitListExpr>() != nullptr)
-              handleInitListExpr(expr->dcst<InitListExpr>());
-            else
-              initVals.push_back(self(expr));
-          }
-        };
-        // 初始化列表初始化，这里一般对应数组类型
-        handleInitListExpr(dynamic_cast<InitListExpr*>(obj->init));
-        int initValNum = initVals.size();
+      llvm::GlobalVariable* gloVar =
+        new llvm::GlobalVariable(this->mMod,
+                                 ty,
+                                 isConst,
+                                 llvm::GlobalVariable::ExternalLinkage,
+                                 init,
+                                 obj->name);
+      // 将创建的全局变量绑定到其源节点上
+      obj->any = gloVar;
+    } 
+    else if (auto p = obj->init->dcst<IntegerLiteral>()) {
+      llvm::GlobalVariable* gloVar =
+        new llvm::GlobalVariable(this->mMod,
+                                 ty,
+                                 isConst,
+                                 llvm::GlobalVariable::ExternalLinkage,
+                                 llvm::ConstantInt::get(ty, p->val),
+                                 obj->name);
+      // 将创建的全局变量绑定到其源节点上
+      obj->any = gloVar;
+    } else if (auto p = obj->init->dcst<InitListExpr>()) {
+      auto arrTy = llvm::dyn_cast<llvm::ArrayType>(ty);
+      ASSERT(arrTy);
+      std::vector<llvm::Value*> initValues = self(p);
+      // 隐式初始化用0初始化
+      if (initValues.empty()) {
+        // 设置0初始化函数
+        llvm::Constant* init = llvm::ConstantAggregateZero::get(arrTy);
 
-        auto arrType = llvm::dyn_cast<llvm::ArrayType>(ty);
-        uint64_t rowNum = arrType->getNumElements();
-        // 一维数组和二维数组分开处理
-        llvm::Type* elementType = arrType->getElementType();
-        if (elementType->isArrayTy()) {
-          // 二维数组
-          uint64_t colNum = elementType->getArrayNumElements();
-          if (initValNum > rowNum * colNum)
-            ABORT();
-          if (zeroFill) {
-            while (initValNum < rowNum * colNum) {
-              initVals.push_back(mCurIrb->getInt32(0));
-              initValNum++;
-            }
-          }
-          for (int i = 0; i < initValNum; i++) {
-            llvm::Value* initVal = initVals[i];
-            int r = i / colNum, c = i % colNum;
-            llvm::Value* index[] = { mCurIrb->getInt64(0),
-                                     mCurIrb->getInt64(r),
-                                     mCurIrb->getInt64(c) };
-            llvm::Value* ptr =
-              mCurIrb->CreateInBoundsGEP(arrType, alloc, index);
-            mCurIrb->CreateStore(initVal, ptr);
-          }
-        } else {
-          // 一维数组
-          if (initValNum > rowNum)
-            ABORT();
-          for (int i = 0; i < initValNum; i++) {
-            llvm::Value* initVal = initVals[i];
-            llvm::Value* index[] = { mCurIrb->getInt64(0),
-                                     mCurIrb->getInt64(i) };
-            llvm::Value* ptr =
-              mCurIrb->CreateInBoundsGEP(arrType, alloc, index);
-            mCurIrb->CreateStore(initVal, ptr);
+        llvm::GlobalVariable* gloVar =
+          new llvm::GlobalVariable(this->mMod,
+                                   ty,
+                                   isConst,
+                                   llvm::GlobalVariable::ExternalLinkage,
+                                   init,
+                                   obj->name);
+        // 将创建的全局变量绑定到其源节点上
+        obj->any = gloVar;
+      }
+      // 常量初始化
+      else {
+        // 判断是否全部是常量
+        bool allConstant = true;
+        std::vector<llvm::Constant*> constantValues;
+        for (auto&& initValue : initValues) {
+          if (auto constantValue = llvm::dyn_cast<llvm::Constant>(initValue))
+            constantValues.push_back(constantValue);
+          else {
+            allConstant = false;
+            break;
           }
         }
-      } else {
-        // 普通的变量声明并初始化
-        llvm::Value* initVal = self(obj->init);
-        mCurIrb->CreateStore(initVal, alloc);
+        ASSERT(allConstant);
+        llvm::Constant* ArrInit =
+          llvm::ConstantArray::get(arrTy, constantValues);
+        auto gloVar =
+          new llvm::GlobalVariable(mMod,
+                                   ty,
+                                   isConst,
+                                   llvm::GlobalValue::ExternalLinkage,
+                                   ArrInit,
+                                   obj->name);
+        obj->any = gloVar;
       }
+    } 
+    // 常数运算
+    else{
+      auto initValue = self(obj->init);
+      auto initConstant = llvm::dyn_cast<llvm::Constant>(initValue);
+      ASSERT(initConstant);
+      auto gloVar =
+          new llvm::GlobalVariable(mMod,
+                                   ty,
+                                   isConst,
+                                   llvm::GlobalValue::ExternalLinkage,
+                                   initConstant,
+                                   obj->name);
+        obj->any = gloVar;
     }
   }
-  // 全局变量声明
+  // 创建局部变量
   else {
-    // 数组的初始化、值为表达式等等情况下，直接生成全局变量比较难，这里用函数去初始化全局变量
-    // 1. 创建全局变量并进行零初始化
-    bool isConstant = obj->type->qual.const_;
-    /* 请注意如果是常量，通过函数的方式初始化显然不行，因为常量创建之后就不能通过store赋值了。。。*/
-    llvm::GlobalVariable* gloVar = new llvm::GlobalVariable(
-      mMod, ty, false, llvm::GlobalValue::ExternalLinkage, nullptr, obj->name);
-    gloVar->setInitializer(llvm::Constant::getNullValue(ty));
-    if (obj->init != nullptr) {
-      // 2. 创建函数为全局变量进行初始化逻辑
-      llvm::Function* ctorFunc = llvm::Function::Create(
-        llvm::FunctionType::get(llvm::Type::getVoidTy(mCtx), false),
-        llvm::GlobalValue::PrivateLinkage,
-        obj->name + "_ctor",
-        mMod);
-      // 创建基本块
-      llvm::BasicBlock* entryBlock =
-        llvm::BasicBlock::Create(mCtx, "entry", ctorFunc);
-      mCurIrb->SetInsertPoint(entryBlock);
-      // 初始化全局变量，对初始化列表特殊处理
-      if (dynamic_cast<InitListExpr*>(obj->init) != nullptr) {
-        // 递归处理初始化列表的函数
-        std::vector<llvm::Value*> initVals;
-        // 是否用0填充，如果出现ImplicitInitExpr则用0填充
-        bool zeroFill = false;
-        std::function<void(InitListExpr * initListExpr)> handleInitListExpr =
-          [&](InitListExpr* initListExpr) -> void {
-          for (auto&& expr : initListExpr->list) {
-            if (expr->dcst<ImplicitInitExpr>() != nullptr) {
-              zeroFill = true;
-              continue;
-            }
-            // 注意二维数组的InitListExpr的形式
-            else if (expr->dcst<InitListExpr>() != nullptr)
-              handleInitListExpr(expr->dcst<InitListExpr>());
-            else
-              initVals.push_back(self(expr));
-          }
-        };
-        // 初始化列表初始化，这里一般对应数组类型
-        handleInitListExpr(dynamic_cast<InitListExpr*>(obj->init));
-        int initValNum = initVals.size();
+    // 解析类型
+    ty = self(obj->type);
+    llvm::AllocaInst* allocaInst =
+      mCurIrb->CreateAlloca(ty, nullptr, obj->name);
+    ASSERT(allocaInst);
+    obj->any = allocaInst;
 
-        auto arrType = llvm::dyn_cast<llvm::ArrayType>(ty);
-        uint64_t rowNum = arrType->getNumElements();
-        // 一维数组和二维数组分开处理
-        llvm::Type* elementType = arrType->getElementType();
-        if (elementType->isArrayTy()) {
-          // 二维数组
-          uint64_t colNum = elementType->getArrayNumElements();
-          if (initValNum > rowNum * colNum)
-            ABORT();
-          if (zeroFill) {
-            while (initValNum < rowNum * colNum) {
-              initVals.push_back(mCurIrb->getInt32(0));
-              initValNum++;
-            }
-          }
-          for (int i = 0; i < initValNum; i++) {
-            llvm::Value* initVal = initVals[i];
-            int r = i / colNum, c = i % colNum;
-            llvm::Value* index[] = { mCurIrb->getInt64(0),
-                                     mCurIrb->getInt64(r),
-                                     mCurIrb->getInt64(c) };
-            llvm::Value* ptr =
-              mCurIrb->CreateInBoundsGEP(arrType, gloVar, index);
-            mCurIrb->CreateStore(initVal, ptr);
-          }
-        } else {
-          // 一维数组
-          if (initValNum > rowNum)
-            ABORT();
-          for (int i = 0; i < initValNum; i++) {
-            llvm::Value* initVal = initVals[i];
-            llvm::Value* index[] = { mCurIrb->getInt64(0),
-                                     mCurIrb->getInt64(i) };
-            llvm::Value* ptr =
-              mCurIrb->CreateInBoundsGEP(arrType, gloVar, index);
-            mCurIrb->CreateStore(initVal, ptr);
-          }
-        }
-      } else {
-        // 普通的变量声明并初始化
-        llvm::Value* initVal = self(obj->init);
-        mCurIrb->CreateStore(self(obj->init), gloVar);
-      }
-      llvm::appendToGlobalCtors(mMod, ctorFunc, 0);
-      mCurIrb->CreateRetVoid();
+    if (obj->init == nullptr)
+      return;
+
+    // 数组初始化（语法分析的时候初始化列表是展平的）
+    if (obj->init->dcst<InitListExpr>()) {
+      trans_init(allocaInst, obj->init, ty);
     }
-    obj->any = gloVar;
+    // 普通变量初始化
+    else {
+      llvm::StoreInst* storeInst =
+        mCurIrb->CreateStore(self(obj->init), allocaInst);
+    }
+  }
+}
+
+bool
+EmitIR::is_all_constant(asg::InitListExpr* initListExpr)
+{
+  for (auto&& expr : initListExpr->list) {
+    if (auto p = expr->dcst<InitListExpr>()) {
+      if (!is_all_constant(p))
+        return false;
+    } else if (expr->dcst<IntegerLiteral>() == nullptr)
+      return false;
+  }
+  return true;
+}
+
+// Note: 目前该函数仅用于处理局部数组变量的初始化
+void
+EmitIR::trans_init(llvm::Value* val, asg::Expr* obj, llvm::Type* ty)
+{
+  auto& irb = *mCurIrb;
+
+  // 处理数组初始化，且数组元素存在表达式运算，即不全为IntegerLiteral
+  auto initListExpr = obj->dcst<InitListExpr>();
+  ASSERT(initListExpr);
+  auto arrayType = llvm::dyn_cast<llvm::ArrayType>(ty);
+  ASSERT(arrayType);
+
+  // 数组类型解析
+  int rowNum = arrayType->getNumElements(), colNum = -1;
+  // eleType表示第一维度的元素类型，subEleType表示第二维度的元素类型
+  llvm::Type *eleType = arrayType->getElementType(), *subEleType = nullptr;
+  if (auto subArrayType =
+        llvm::dyn_cast<llvm::ArrayType>(arrayType->getElementType())) {
+    colNum = subArrayType->getNumElements();
+    subEleType = subArrayType->getElementType();
+    // 暂时最多支持二维数组
+    if (llvm::dyn_cast<llvm::ArrayType>(subEleType))
+      ABORT();
+  }
+
+  // 全部使用load、store的方式进行数组初始化
+  std::vector<llvm::Value*> initValues = self(initListExpr);
+  int arraySize = colNum == -1 ? rowNum : colNum * rowNum;
+  if (initValues.size() < arraySize) {
+    uint64_t size = mMod.getDataLayout().getTypeAllocSize(arrayType);
+    mCurIrb->CreateMemSet(
+      val, mCurIrb->getInt8(0), size, llvm::Align(16), false);
+    return;
+  }
+
+  // 如果元素个数不匹配则不进行初始化
+  if (colNum == -1)
+    ASSERT(rowNum == initValues.size());
+  else
+    ASSERT(rowNum * colNum == initValues.size());
+
+  // 用getelementptr / store / load逐个赋值
+  llvm::Value* zero = llvm::ConstantInt::get(llvm::Type::getInt64Ty(mCtx), 0);
+  for (uint64_t rowIdx = 0; rowIdx < rowNum; rowIdx++) {
+    llvm::Value* eleAddr = mCurIrb->CreateInBoundsGEP(
+      arrayType,
+      val,
+      { zero, llvm::ConstantInt::get(llvm::Type::getInt64Ty(mCtx), rowIdx) });
+    // 二维数组继续取值
+    if (colNum != -1) {
+      for (uint64_t colIdx = 0; colIdx < colNum; colIdx++) {
+        eleAddr = mCurIrb->CreateInBoundsGEP(
+          eleType,
+          eleAddr,
+          { zero,
+            llvm::ConstantInt::get(llvm::Type::getInt64Ty(mCtx), colIdx) });
+        // 创建store语句进行赋值
+        mCurIrb->CreateStore(initValues[rowIdx * colNum + colIdx], eleAddr);
+      }
+    }
+    // 一维数组直接赋值
+    else {
+      mCurIrb->CreateStore(initValues[rowIdx], eleAddr);
+    }
   }
 }
 
 void
-EmitIR::operator()(FunctionDecl* obj)
+EmitIR::operator()(asg::FunctionDecl* obj)
 {
+  // 保存旧插入点
+  auto oldIP = mCurIrb->saveIP();
+
   // 创建函数
   auto fty = llvm::dyn_cast<llvm::FunctionType>(self(obj->type));
   auto func = llvm::Function::Create(
@@ -884,40 +777,45 @@ EmitIR::operator()(FunctionDecl* obj)
 
   if (obj->body == nullptr)
     return;
-  // 为函数创建基本块
   auto entryBb = llvm::BasicBlock::Create(mCtx, "entry", func);
-  // 并将IR插入点改为entry基本块
-  mCurIrb = std::make_unique<llvm::IRBuilder<>>(entryBb);
+  mCurIrb->SetInsertPoint(entryBb);
   auto& entryIrb = *mCurIrb;
 
-  // TODO: 添加对函数参数的处理
-  auto argBegin = func->arg_begin();
-  int k = 0;
-  while (argBegin != func->arg_end()) {
-    argBegin->setName(obj->params[k]->name);
-    llvm::Argument* arg = &(*argBegin);
-    llvm::AllocaInst* allocaInst = entryIrb.CreateAlloca(
-      arg->getType(), nullptr, obj->params[k]->name + ".addr");
-    entryIrb.CreateStore(arg, allocaInst);
-    ++argBegin;
-    ++k;
+  // 处理函数参数
+  // 给 LLVM Function 参数命名
+  auto argIt = func->arg_begin();
+  for (size_t i = 0; i < obj->params.size(); ++i, ++argIt) {
+    argIt->setName(obj->params[i]->name);
+
+    llvm::Argument* arg = &*argIt;
+
+    llvm::Type* paramTy = arg->getType();
+    llvm::AllocaInst* slot =
+      entryIrb.CreateAlloca(paramTy, nullptr, obj->params[i]->name + ".addr");
+    entryIrb.CreateStore(arg, slot);
+
+    // obj->params实际上是std::vector<asg::VarDecl*>
+    obj->params[i]->any = slot;
   }
 
   // 翻译函数体
-  llvm::Function* storeF = mCurFunc;
-  while (!mBlockStack.empty())
-    mBlockStack.pop();
+  auto mCurFuncBak = mCurFunc;
   mCurFunc = func;
-  self(obj->body);
-  auto& exitIrb = *mCurIrb;
 
-  // 这里只处理空返回值的情况就可以了，因为其他类型返回值的情况在ReturnStmt中已经处理了
-  if (fty->getReturnType()->isVoidTy())
-    exitIrb.CreateRetVoid();
-  else if (mCurIrb->GetInsertBlock()->getTerminator() == nullptr) {
-    exitIrb.CreateRet(llvm::Constant::getNullValue(fty->getReturnType()));
+  self(obj->body);
+
+  // 如果仍位于插入块中，且插入块无terminator时补充结尾
+  if (llvm::BasicBlock* bb = mCurIrb->GetInsertBlock()) {
+    if (!bb->getTerminator()) {
+      if (fty->getReturnType()->isVoidTy())
+        mCurIrb->CreateRetVoid();
+      else
+        mCurIrb->CreateUnreachable();
+    }
   }
-  // else
-  //   exitIrb.CreateUnreachable();
-  mCurFunc = storeF;
+
+  // 恢复插入点
+  // 注意函数体顺序和插入点顺序是不一样的，插入点是针对basicblock而言，而函数在Create的时候顺序已经在Module中确定了
+  mCurFunc = mCurFuncBak;
+  mCurIrb->restoreIP(oldIP);
 }
